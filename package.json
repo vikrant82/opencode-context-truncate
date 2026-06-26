@@ -32,6 +32,17 @@
   ],
   "author": "vikrant82",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vikrant82/opencode-context-truncate.git"
+  },
+  "homepage": "https://github.com/vikrant82/opencode-context-truncate#readme",
+  "bugs": {
+    "url": "https://github.com/vikrant82/opencode-context-truncate/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "peerDependencies": {
     "@opencode-ai/plugin": ">=1.4.3"
   },

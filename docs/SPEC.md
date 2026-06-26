@@ -83,29 +83,37 @@ It uses:
 
 Only subsequent normal user prompts call the LLM, with the hidden range removed.
 
-## Initial storage decision
+## Storage decision
 
-v0 uses in-memory state:
+The plugin keeps live state in memory and persists active ranges to JSON:
 
 ```ts
-Map<sessionId, { ranges: HiddenRange[] }>
+Map<sessionId, { ranges: HiddenRange[] }>;
 ```
 
-Pros:
+State file:
 
-- minimal implementation;
-- enough for live-session experiments.
+```text
+$XDG_DATA_HOME/opencode/storage/plugin/context-truncate/state.json
+```
 
-Cons:
+Fallback when `XDG_DATA_HOME` is unset:
 
-- state is lost when OpenCode restarts;
-- no cross-process visibility.
+```text
+~/.local/share/opencode/storage/plugin/context-truncate/state.json
+```
 
-Potential v1 persistence:
+Properties:
 
-- store JSON under OpenCode data dir or `~/.local/share/opencode-context-truncate/state.json`;
-- include plugin schema version;
-- prune stale sessions opportunistically.
+- schema versioned JSON;
+- loaded once when plugin initializes;
+- command mutations write atomically with temp-file + rename;
+- only sessions with active ranges are persisted.
+
+Potential v1 cleanup:
+
+- prune stale sessions opportunistically;
+- expose all-session cleanup if OpenCode APIs provide safe session existence checks.
 
 ## Key implementation risk
 
