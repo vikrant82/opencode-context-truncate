@@ -25,7 +25,7 @@ Desired behavior: “as if last message before that user message is the last mes
 ## Bootstrap created
 
 - `package.json`, `tsconfig.json`, `tsup.config.ts`, `.gitignore`
-- `index.ts` with initial in-memory plugin implementation
+- `index.ts` with persisted hidden-range plugin implementation
 - `README.md`
 - `docs/SPEC.md`
 - `docs/HANDOFF.md`
@@ -39,7 +39,7 @@ Desired behavior: “as if last message before that user message is the last mes
 
    ```jsonc
    {
-     "plugin": ["/Users/chauv/vibe-tools/opencode-context-truncate"]
+     "plugin": ["/Users/chauv/vibe-tools/opencode-context-truncate"],
    }
    ```
 

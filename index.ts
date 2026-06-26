@@ -1,4 +1,7 @@
 import type { Plugin } from "@opencode-ai/plugin";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 type MessageInfo = {
   id?: string;
@@ -27,8 +30,178 @@ type SessionState = {
   ranges: HiddenRange[];
 };
 
+type PersistedState = {
+  version: 1;
+  updatedAt: number;
+  sessions: Record<string, SessionState>;
+};
+
 const HANDLED = "__OPENCODE_CONTEXT_TRUNCATE_HANDLED__";
 const sessionStates = new Map<string, SessionState>();
+let persistenceLoaded = false;
+let saveQueue: Promise<void> = Promise.resolve();
+
+function stateFilePath(): string {
+  return join(
+    process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"),
+    "opencode",
+    "storage",
+    "plugin",
+    "context-truncate",
+    "state.json",
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function asNonNegativeInteger(value: unknown): number | null {
+  return Number.isSafeInteger(value) && Number(value) >= 0
+    ? Number(value)
+    : null;
+}
+
+function asPositiveInteger(value: unknown): number | null {
+  return Number.isSafeInteger(value) && Number(value) > 0
+    ? Number(value)
+    : null;
+}
+
+function parsePersistedRange(value: unknown): HiddenRange | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const id = asPositiveInteger(value.id);
+  const startMessageId = asString(value.startMessageId);
+  const endMessageId = asString(value.endMessageId);
+  const createdAt = asNonNegativeInteger(value.createdAt);
+  const command = asString(value.command);
+  const requestedUserTurns = asPositiveInteger(value.requestedUserTurns);
+  const actualUserTurns = asNonNegativeInteger(value.actualUserTurns);
+  const originalMessageCount = asPositiveInteger(value.originalMessageCount);
+
+  if (
+    id === null ||
+    startMessageId === null ||
+    endMessageId === null ||
+    createdAt === null ||
+    command === null ||
+    requestedUserTurns === null ||
+    actualUserTurns === null ||
+    originalMessageCount === null
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    startMessageId,
+    endMessageId,
+    createdAt,
+    command,
+    requestedUserTurns,
+    actualUserTurns,
+    originalMessageCount,
+  };
+}
+
+function parsePersistedSessionState(value: unknown): SessionState | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const ranges = Array.isArray(value.ranges)
+    ? value.ranges.flatMap((range) => {
+        const parsed = parsePersistedRange(range);
+        return parsed ? [parsed] : [];
+      })
+    : [];
+
+  const maxRangeId = ranges.reduce((max, range) => Math.max(max, range.id), 0);
+  const nextRangeId = Math.max(
+    asPositiveInteger(value.nextRangeId) ?? 1,
+    maxRangeId + 1,
+  );
+
+  return { nextRangeId, ranges };
+}
+
+function serializeState(): PersistedState {
+  const sessions: Record<string, SessionState> = {};
+  for (const [sessionId, state] of sessionStates) {
+    if (state.ranges.length > 0) {
+      sessions[sessionId] = state;
+    }
+  }
+
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    sessions,
+  };
+}
+
+async function loadPersistedState(): Promise<void> {
+  if (persistenceLoaded) {
+    return;
+  }
+
+  persistenceLoaded = true;
+  const filePath = stateFilePath();
+  let raw: string;
+
+  try {
+    raw = await readFile(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    await rename(filePath, `${filePath}.corrupt-${Date.now()}`).catch(() => {});
+    return;
+  }
+
+  if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.sessions)) {
+    return;
+  }
+
+  sessionStates.clear();
+  for (const [sessionId, state] of Object.entries(parsed.sessions)) {
+    const parsedState = parsePersistedSessionState(state);
+    if (parsedState) {
+      sessionStates.set(sessionId, parsedState);
+    }
+  }
+}
+
+async function writePersistedState(): Promise<void> {
+  const filePath = stateFilePath();
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(
+    temporaryPath,
+    `${JSON.stringify(serializeState(), null, 2)}\n`,
+    "utf8",
+  );
+  await rename(temporaryPath, filePath);
+}
+
+async function savePersistedState(): Promise<void> {
+  saveQueue = saveQueue.then(writePersistedState, writePersistedState);
+  await saveQueue;
+}
 
 function getSessionState(sessionId: string): SessionState {
   let state = sessionStates.get(sessionId);
@@ -294,6 +467,7 @@ async function handleTruncateUserTurns(
   }
 
   state.ranges.push(range);
+  await savePersistedState();
 
   await sendIgnoredMessage(
     client,
@@ -328,6 +502,7 @@ async function handleClear(client: any, sessionId: string): Promise<void> {
   const state = getSessionState(sessionId);
   const cleared = state.ranges.length;
   state.ranges = [];
+  await savePersistedState();
 
   await sendIgnoredMessage(
     client,
@@ -337,6 +512,8 @@ async function handleClear(client: any, sessionId: string): Promise<void> {
 }
 
 const server: Plugin = async ({ client }) => {
+  await loadPersistedState();
+
   return {
     async config(config) {
       config.command ??= {};
